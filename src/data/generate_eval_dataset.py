@@ -55,13 +55,13 @@ from logging import getLogger, StreamHandler, Formatter, INFO
 # (retrieve -> augmentation -> generation). Importing it must not rebuild or re-add the vector store.
 from app.rag_workflow import graph
 # your own config object: it holds all the numbers/settings in one place (not part of DeepEval)
-#from config.parameter_config import params_config
+from config.parameter_config import params_config
 
 # load evaluation dataset params
 # evaluation_dataset_params -> the "evaluation dataset" section of your config (output file name)
 # golden_dataset_params     -> the "golden dataset" section (to find the goldens file that was saved earlier)
-#evaluation_dataset_params = params_config.evaluation_dataset
-#golden_dataset_params = params_config.golden_dataset
+evaluation_dataset_params = params_config.evaluation_dataset
+golden_dataset_params = params_config.golden_dataset
 
 # load the api keys
 # (arguments of load_dotenv: dotenv_path=".env" to point to a file, override=True to replace

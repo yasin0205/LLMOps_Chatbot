@@ -80,6 +80,9 @@ from langchain_chroma import Chroma
 from pathlib import Path
 # load_dotenv reads the .env file (where OPENAI_API_KEY lives)
 from dotenv import load_dotenv
+from config.parameter_config import params_config
+
+app_params = params_config.rag_app
 
 # Reads the .env file and puts each KEY=value line into the environment variables.
 # ChatOpenAI and OpenAIEmbeddings then find OPENAI_API_KEY automatically.
@@ -121,7 +124,7 @@ VECTOR_STORE_DIR = REPO_ROOT / "saved-embeddings"
 #   timeout=60               -> seconds to wait before giving up
 #   api_key="..."            -> pass the key directly (default: reads OPENAI_API_KEY)
 #   base_url="..."           -> use a different OpenAI-compatible server
-llm = ChatOpenAI(model="gpt-5-nano")
+llm = ChatOpenAI(model=app_params.llm)
 
 # The model that turns text into vectors (lists of numbers) so similar meanings can be found.
 # model      -> other choices: "text-embedding-3-large" (more accurate, 3072 numbers by default, more expensive),
@@ -138,8 +141,8 @@ llm = ChatOpenAI(model="gpt-5-nano")
 #   chunk_size=1000          -> how many texts are sent per API request (a batch size; not the same as the splitter's chunk_size)
 #   show_progress_bar=True   -> progress bar while embedding many chunks
 #   max_retries, timeout, api_key, base_url -> same meaning as in ChatOpenAI
-embedder = OpenAIEmbeddings(model="text-embedding-3-small",
-                            dimensions=800)  # smaller = less storage, faster search, slightly less accurate
+embedder = OpenAIEmbeddings(model=app_params.embedding_model,
+                            dimensions=app_params.embedding_dimensions)  # smaller = less storage, faster search, slightly less accurate
 
 
 # =====================================================================
@@ -158,8 +161,8 @@ embedder = OpenAIEmbeddings(model="text-embedding-3-small",
 # chunk_overlap -> tokens repeated between neighbouring chunks.
 #                  0 = no repetition (cheapest). 100-200 is common, so a sentence cut at a
 #                  boundary still appears whole in one chunk. More overlap = more chunks to embed.
-chunk_size = 300
-chunk_overlap = 0
+chunk_size = app_params.chunk_size
+chunk_overlap = app_params.chunk_overlap
 
 # load and update knowledge base
 # Does the whole Part A build: load the documents, chunk them, embed them, and save them in Chroma.
@@ -212,7 +215,7 @@ def insert_documents(chunk_size: int, chunk_overlap: int):
     #   strip_whitespace=True               -> trim spaces at the chunk edges
     # Other splitters: CharacterTextSplitter, TokenTextSplitter, MarkdownHeaderTextSplitter.
     chunker = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
-        encoding_name="o200k_base",
+        encoding_name=app_params.tokenizer_encoding,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap)
 
@@ -233,7 +236,7 @@ def insert_documents(chunk_size: int, chunk_overlap: int):
     #   collection_metadata={"hnsw:space": "cosine"} -> choose the distance measure. Choices: "l2" (default), "cosine", "ip".
     #   client / client_settings                     -> connect to a Chroma server instead of a local folder
     # Other vector stores: FAISS, Qdrant, PGVector, Pinecone, InMemoryVectorStore.
-    vs = Chroma(collection_name="rag_demo",
+    vs = Chroma(collection_name=app_params.collection_name,
                 embedding_function=embedder,
                 persist_directory=VECTOR_STORE_DIR.as_posix())
 
@@ -286,7 +289,8 @@ else:
 #   search_kwargs={"filter": {"source": "..."}} -> only search chunks whose metadata matches
 # To see the scores yourself: vs.similarity_search_with_score("question", k=3)
 # (with Chroma's default l2 distance, a LOWER number means MORE similar)
-retriever = vs.as_retriever(search_type="similarity", search_kwargs={"k":3})
+retriever = vs.as_retriever(search_type=
+                            app_params.search_type, search_kwargs={"k": app_params.k})
 
 
 # =====================================================================
