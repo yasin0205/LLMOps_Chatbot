@@ -54,8 +54,9 @@ from dotenv import load_dotenv
 # Path gives a clean, cross-platform way to work with files and folders
 from pathlib import Path
 # your own config object: it holds all the numbers/settings in one place (not part of DeepEval)
-#from config.parameter_config import params_config
+from config.parameter_config import params_config
 
+golden_params = params_config.golden_dataset
 # load golden dataset params
 # params_config.golden_dataset = the "golden dataset" section of your config.
 # Every setting below is read from golden_params, so you change numbers in the config, not in the code.
@@ -135,12 +136,12 @@ def generate_golden_dataset():
     #   embedder=...                     -> the model that embeds the chunks (default: an OpenAI embedding model)
     #   encoding=...                     -> the tokenizer used to count chunk_size tokens
     context_config = ContextConstructionConfig(
-        critic_model="gpt-5-nano",
-        max_contexts_per_document=1,
-        context_quality_threshold=0.5,
-        max_retries=2,
-        chunk_size=200,
-        chunk_overlap=10
+        critic_model=golden_params.context_construction_config.context_critic_model,
+        max_contexts_per_document=golden_params.context_construction_config.max_contexts_per_document,
+        context_quality_threshold=golden_params.context_construction_config.context_quality_threshold,
+        max_retries=golden_params.context_construction_config.max_retries,
+        chunk_size=golden_params.context_construction_config.chunk_size,
+        chunk_overlap=golden_params.context_construction_config.chunk_overlap
     )
     # (this config is only created here; it is used in Part B when generate_goldens_from_docs runs,
     #  because that method builds the contexts first and then writes the questions)
@@ -166,9 +167,9 @@ def generate_golden_dataset():
     #                                      Default: the same model as the Synthesizer. Use a stronger model for stricter scoring.
     #                                      A name like "gpt-4.1" or your own DeepEvalBaseLLM.
     filtration_config = FiltrationConfig(
-        synthetic_input_quality_threshold=0.5,
-        max_quality_retries=2,
-        critic_model="gpt-5-nano"
+        synthetic_input_quality_threshold=golden_params.filtration_config.synthetic_input_quality_threshold,
+        max_quality_retries=golden_params.filtration_config.max_quality_retries,
+        critic_model=golden_params.filtration_config.critic_model
     )
 
     # ---- B3: EVOLUTION ----
@@ -187,12 +188,12 @@ def generate_golden_dataset():
     #                   A type you leave out is never used.
     # The values come from your config dict, e.g. {"multicontext": 0.25, "concretizing": 0.25, ...}
     evolution_config = EvolutionConfig(
-        num_evolutions=2,
+        num_evolutions=golden_params.evolution_config.num_evolutions,
         evolutions={
-            Evolution.MULTICONTEXT: 0.25,
-            Evolution.CONCRETIZING: 0.25,
-            Evolution.CONSTRAINED: 0.25,
-            Evolution.COMPARATIVE: 0.25
+            Evolution.MULTICONTEXT: golden_params.evolution_config.evolutions.get(Evolution.MULTICONTEXT, 0.25),
+            Evolution.CONCRETIZING: golden_params.evolution_config.evolutions.get(Evolution.CONCRETIZING, 0.25),
+            Evolution.CONSTRAINED: golden_params.evolution_config.evolutions.get(Evolution.CONSTRAINED, 0.25),
+            Evolution.COMPARATIVE: golden_params.evolution_config.evolutions.get(Evolution.COMPARATIVE, 0.25)
         }
     )
 
@@ -208,7 +209,7 @@ def generate_golden_dataset():
     #   max_concurrent=20                 -> how many calls run at once (lower it if you hit rate limits)
     #   cost_tracking=True                -> print the estimated cost of the run
     synthesizer = Synthesizer(
-        model="gpt-5-nano",
+        model=golden_params.dataset_model,
         filtration_config=filtration_config,
         evolution_config=evolution_config
     )
@@ -230,8 +231,8 @@ def generate_golden_dataset():
     
     goldens = synthesizer.generate_goldens_from_docs(
         document_paths=get_docs_path(DOCS_PATH),
-        max_goldens_per_context=2,
-        context_construction_config=context_config)
+        max_goldens_per_context=golden_params.max_goldens_per_context,
+        context_construction_config=golden_params.context_construction_config)
     # (the `goldens` variable is not used below: save_as saves the goldens the synthesizer
     #  stored internally, so the code works the same without it)
 
