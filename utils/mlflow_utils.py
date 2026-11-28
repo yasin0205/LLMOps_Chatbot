@@ -268,12 +268,12 @@ if __name__ == "__main__":
     # initialize dagshub and mlflow
     # dagshub.init(...) connects to a DagsHub repository and sets MLflow up for it (login on first use).
     # NOTE: 'himanshu1703' / 'llmops-rag-app' must be your own DagsHub account and repository (or one you can write to).
-    dagshub.init(repo_owner='himanshu1703', repo_name='llmops-rag-app', mlflow=True)
+    dagshub.init(repo_owner='yasin0205', repo_name='LLMOps_Chatbot', mlflow=True)
     
 
     # set the tracking server
     # The server address. dagshub.init(mlflow=True) already sets it, so this repeats it.
-    mlflow.set_tracking_uri("https://dagshub.com/himanshu1703/llmops-rag-app.mlflow")
+    mlflow.set_tracking_uri("https://dagshub.com/yasin0205/LLMOps_Chatbot.mlflow")
     
     # fetch the experiment id
     # get_experiment_by_name(name) -> the experiment object (None if the name does not exist); .experiment_id is its id.

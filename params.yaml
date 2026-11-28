@@ -1,54 +1,109 @@
+# =====================================================================
+# WHAT THIS FILE IS
+# The one place for all the settings of the project (the VALUES).
+#   config_types.py      -> the rules: which settings must exist and what type each has
+#   parameter_config.py  -> the loader: reads this file and checks it against those rules
+# Scripts then read a setting like this:  params_config.rag_app.k
+#
+# HOW THE FILE IS READ (and why it is strict)
+#   - Every setting in config_types.py must be here (there are no default values).
+#   - No setting may be here that config_types.py does not know (a typo like "chunck_size" is an error).
+#   - Types are checked without conversion: a whole number for int settings (3, not 3.0 or "3"),
+#     a decimal for float settings (0.6), true or false in small letters for bool settings.
+#   - A mistake stops the first script that imports the config, with a message that names the setting.
+#
+# YAML RULES
+#   - indent with SPACES, never tabs; children are indented under their section
+#   - text needs no quotes here (gpt-5-mini, o200k_base)
+#   - a comment starts with # (in a value line, put at least one space before the #)
+#   - file names are written WITHOUT the extension (the scripts add .json)
+#
+# WHO READS WHICH SECTION
+#   rag_app             -> the RAG app, and the Langfuse / MLflow logging
+#   golden_dataset      -> generate_goldens.py
+#   evaluation_dataset  -> generate_eval_dataset.py and evaluate_rag_app.py
+#   evaluation          -> evaluate_rag_app.py
+#
+# AFTER YOU CHANGE A SETTING
+#   - rag_app: chunk_size, chunk_overlap, embedding_model, embedding_dimensions, tokenizer_encoding or
+#     collection_name -> the saved vector store is out of date. Delete the saved-embeddings folder (or use a new
+#     collection_name) so the app builds a new one. Otherwise the app keeps using the old store while MLflow
+#     records the new numbers.
+#   - golden_dataset: run generate_goldens.py again. New goldens are a new benchmark, so scores are NOT
+#     comparable with runs made on the old goldens.
+#
+# CHECK: rag_workflow.py (the version you gave me) does NOT read this file yet. It has its own typed values, and they differ:
+#                          params.yaml (rag_app)            rag_workflow.py
+#     llm                  gpt-5-mini                       gpt-5-nano
+#     embedding_model      text-embedding-3-large           text-embedding-3-small
+#     embedding_dimensions 3072                             800
+#     chunk_size           270                              300
+#     chunk_overlap        30                               0
+#   The Langfuse and MLflow demo scripts have their own typed numbers too (chunk_overlap 30, dimensions 1024).
+#   Once the app reads params_config.rag_app, all of them can use this one file.
+# =====================================================================
+
 # application parameters
 rag_app:
-  prompt_label: latest
-  llm: gpt-5-nano
-  embedding_model: text-embedding-3-small
-  embedding_dimensions: 800
-  chunk_size: 270
-  chunk_overlap: 0
-  tokenizer_encoding: o200k_base
-  collection_name: rag_demo
-  search_type: similarity
-  k: 3
-  contextual_compression: true 
-  compression_llm: gpt-5-nano
+  prompt_label: production        # which Langfuse label the app loads the system prompt with: production | staging | latest.
+                                  # A version with this label must exist. The versioning script only put the label
+                                  # "staging" on versions so far, so move "production" to a version first (update_prompt),
+                                  # or use staging here until then.
+  llm: gpt-5-mini                 # the chat model that writes the answers. Others: gpt-5, gpt-5-nano, gpt-5.4-mini, gpt-4.1-mini
+  embedding_model: text-embedding-3-large   # makes the vectors. Other: text-embedding-3-small (cheaper, smaller)
+  embedding_dimensions: 3072      # vector length. 3072 is the full size of text-embedding-3-large (3-small: 1536).
+                                  # A smaller number is allowed and saves storage; it must match the store that was built.
+  chunk_size: 270                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
+                                  # (golden_dataset.context_construction_config.context_chunk_size is 300. If 270 + overlap 30 = 300
+                                  # is on purpose, fine. Otherwise make the two equal.)
+  chunk_overlap: 30               # tokens repeated between neighbouring chunks (0 = none)
+  tokenizer_encoding: o200k_base  # how tokens are counted. o200k_base = gpt-4o / gpt-5 family, cl100k_base = older models
+  collection_name: rag_demo       # the Chroma collection name. A new name = a fresh empty collection
+  search_type: similarity         # how the retriever searches: similarity | mmr | similarity_score_threshold
+  k: 3                            # how many chunks the retriever returns. More = more context but more noise and cost
+  contextual_compression: false    # true = an LLM trims every retrieved chunk to the part that answers the question.
+                                  # It adds one LLM call per chunk, and the trimmed text is what the answer LLM (and likely the
+                                  # evaluation) sees. false = use the chunks as they are.
+  compression_llm: gpt-5-mini     # the model that does the trimming. Only used when contextual_compression is true,
+                                  # but the setting must still be here when it is false
 
 # golden dataset
 golden_dataset:
-  dataset_model: gpt-5-nano
-  max_goldens_per_context: 1
-  golden_dataset_filename: golden_dataset_final
-  filtration_config:
-    filtration_threshold: 0.6
-    max_quality_retries: 2
-    filtration_critic_model: gpt-5-mini
-  evolution_config:
-    num_evolutions: 2
-    evolutions:
-      multicontext: 0.1
-      concretizing: 0.3
-      constrained: 0.4
-      comparative: 0.2
-  context_construction_config:
-    context_critic_model: gpt-5-nano
-    max_contexts_per_document: 1
-    context_threshold: 0.7
-    max_context_retries: 2
-    context_chunk_size: 300
-    context_chunk_overlap: 30
+  dataset_model: gpt-5.4-mini     # the model that writes the test questions and expected answers (a valid OpenAI model name)
+  max_goldens_per_context: 1      # questions written per context
+  golden_dataset_filename: golden_dataset_final   # saved as golden_dataset_final.json in data/evaluation/goldens
+  filtration_config:              # throws away weak questions
+    filtration_threshold: 0.6     # minimum quality score (0 to 1) a question needs to pass. Higher = stricter, more retries
+    max_quality_retries: 2        # how many times a failing question is rewritten before the best try is kept
+    filtration_critic_model: gpt-5-mini   # the model that scores the questions
+  evolution_config:               # rewrites questions to be harder or more varied
+    num_evolutions: 2             # rewrite rounds per question. More = harder but less natural
+    evolutions:                   # the chance of each rewrite type. These four names are required, and the values should add up to 1
+      multicontext: 0.1           # needs facts from several chunks
+      concretizing: 0.3           # makes an abstract question more specific
+      constrained: 0.4            # adds a condition or restriction
+      comparative: 0.2            # asks to compare things
+                                  # (0.1 + 0.3 + 0.4 + 0.2 = 1.0)
+  context_construction_config:    # builds the contexts that the questions are written from
+    context_critic_model: gpt-5.4-mini    # the model that scores chunk quality
+    max_contexts_per_document: 1  # most contexts built from one file. With 1 and one golden per context,
+                                  # you get about one golden per transcript file
+    context_threshold: 0.7        # minimum chunk quality score (0 to 1)
+    max_context_retries: 2        # how many times it tries to sample a good chunk
+    context_chunk_size: 300       # tokens per chunk when building contexts
+    context_chunk_overlap: 30     # overlap between those chunks
 
 # evaluation dataset
 evaluation_dataset:
-  evaluation_dataset_filename: evaluation_dataset_final
+  evaluation_dataset_filename: evaluation_dataset_final   # saved as evaluation_dataset_final.json in data/evaluation/eval_dataset
 
 # evaluation
 evaluation:
-  judge_llm: gpt-5-nano
-  async_config:
-    throttle_value: 3
-    max_concurrent: 5
-  display_config:
-    results_dir: evaluation_results
-    report_dir: evaluation_report
-
-
+  judge_llm: gpt-5.4-mini         # the judge model used by all 7 metrics. A stronger judge is more reliable but costs more
+  async_config:                   # how the evaluation runs in parallel
+    throttle_value: 3             # whole seconds to wait between starting test cases. Raise it if you get rate-limit errors
+    max_concurrent: 5             # how many test cases run at the same time
+  display_config:                 # folder names created inside <root>/reports/
+    results_dir: evaluation_results   # raw results (a .json per run)
+    report_dir: evaluation_report     # the readable report (a .md per run)
+                                      # (execute_experiment_pipeline.py has these two names typed in its code. Change both places together.)
