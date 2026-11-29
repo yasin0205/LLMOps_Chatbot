@@ -12,6 +12,13 @@ ipykernel
 langfuse
 dagshub
 guardrails-ai
+guardrails-ai-detect-pii
+guardrails-ai-detect-jailbreak
+guardrails-ai-gibberish-text
+guardrails-ai-prompt-injection-detector
+guardrails-ai-redundant-sentences
+guardrails-ai-provenance-embeddings
+guardrails-ai-reading-time
 fastapi
 deepeval
 portalocker
