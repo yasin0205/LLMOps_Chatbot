@@ -53,10 +53,10 @@ rag_app:
   embedding_model: text-embedding-3-large   # makes the vectors. Other: text-embedding-3-small (cheaper, smaller)
   embedding_dimensions: 800      # vector length. 3072 is the full size of text-embedding-3-large (3-small: 1536).
                                   # A smaller number is allowed and saves storage; it must match the store that was built.
-  chunk_size: 270                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
+  chunk_size: 250                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
                                   # (golden_dataset.context_construction_config.context_chunk_size is 300. If 270 + overlap 30 = 300
                                   # is on purpose, fine. Otherwise make the two equal.)
-  chunk_overlap: 30               # tokens repeated between neighbouring chunks (0 = none)
+  chunk_overlap: 15               # tokens repeated between neighbouring chunks (0 = none)
   tokenizer_encoding: o200k_base  # how tokens are counted. o200k_base = gpt-4o / gpt-5 family, cl100k_base = older models
   collection_name: rag_demo       # the Chroma collection name. A new name = a fresh empty collection
   search_type: similarity         # how the retriever searches: similarity | mmr | similarity_score_threshold
