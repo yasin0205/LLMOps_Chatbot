@@ -19,6 +19,7 @@ guardrails-ai-prompt-injection-detector
 guardrails-ai-redundant-sentences
 guardrails-ai-provenance-embeddings
 guardrails-ai-reading-time
+guardrails-ai-relevancy-evaluator
 fastapi
 deepeval
 portalocker

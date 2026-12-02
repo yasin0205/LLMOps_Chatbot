@@ -117,11 +117,13 @@ langfuse = get_client()
 #   label=app_params.prompt_label -> from params.yaml (rag_app.prompt_label, "production"). A version with that label must exist,
 #   or this line fails when the file is imported.
 # NOTE: this runs ONCE at import (see "things to know" 1).
+
 system_prompt = langfuse.get_prompt(
     name="rag_app_system_prompt",
     type="text",
     label=app_params.prompt_label
 )
+
 
 # The two messages the user can see when a guard stops the question.
 # CRITICAL = a guard raised an exception (blocked for safety). SOFT = the result was not reliable enough.

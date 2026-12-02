@@ -45,13 +45,13 @@
 
 # application parameters
 rag_app:
-  prompt_label: production        # which Langfuse label the app loads the system prompt with: production | staging | latest.
+  prompt_label: staging           # which Langfuse label the app loads the system prompt with: production | staging | latest.
                                   # A version with this label must exist. The versioning script only put the label
                                   # "staging" on versions so far, so move "production" to a version first (update_prompt),
                                   # or use staging here until then.
   llm: gpt-5-mini                 # the chat model that writes the answers. Others: gpt-5, gpt-5-nano, gpt-5.4-mini, gpt-4.1-mini
   embedding_model: text-embedding-3-large   # makes the vectors. Other: text-embedding-3-small (cheaper, smaller)
-  embedding_dimensions: 3072      # vector length. 3072 is the full size of text-embedding-3-large (3-small: 1536).
+  embedding_dimensions: 800      # vector length. 3072 is the full size of text-embedding-3-large (3-small: 1536).
                                   # A smaller number is allowed and saves storage; it must match the store that was built.
   chunk_size: 270                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
                                   # (golden_dataset.context_construction_config.context_chunk_size is 300. If 270 + overlap 30 = 300
