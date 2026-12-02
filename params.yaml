@@ -53,7 +53,7 @@ rag_app:
   embedding_model: text-embedding-3-large   # makes the vectors. Other: text-embedding-3-small (cheaper, smaller)
   embedding_dimensions: 800      # vector length. 3072 is the full size of text-embedding-3-large (3-small: 1536).
                                   # A smaller number is allowed and saves storage; it must match the store that was built.
-  chunk_size: 250                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
+  chunk_size: 275                 # tokens per chunk. Smaller = more precise, less context per chunk. Larger = more context, more noise.
                                   # (golden_dataset.context_construction_config.context_chunk_size is 300. If 270 + overlap 30 = 300
                                   # is on purpose, fine. Otherwise make the two equal.)
   chunk_overlap: 15               # tokens repeated between neighbouring chunks (0 = none)
