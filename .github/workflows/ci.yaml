@@ -1,5 +1,55 @@
 name: CI Pipeline
 
+# =====================================================================
+# WHAT THIS FILE IS
+# A GitHub Actions workflow (put it in .github/workflows/ci.yaml). It runs your whole experiment loop automatically on GitHub's servers
+# whenever params.yaml changes, and decides by itself whether the new setup replaces the current best one.
+# It is the automation of everything you built: the experiment pipeline, the two gates, and the promotion.
+#
+# FLOW OF THE WHOLE SYSTEM
+#
+#   you change params.yaml and push to main        (or you start the workflow by hand: Actions tab -> CI Pipeline -> Run workflow)
+#      |
+#      v
+#   JOB 1  experiment            (up to 60 minutes)
+#      |   install -> ci_rebuild_vector_store.py (fresh vector store for the new settings)
+#      |   -> execute_experiment_pipeline.py (runs the evaluation, logs a new MLflow run on DagsHub, tags it stage=challenger)
+#      |   -> prints the new run in the job summary
+#      v   (only if every step passed)
+#   JOB 2  regression-test       pytest tests/test_regression.py     "is any metric clearly worse than the champion?"
+#      |   on failure: reject_challenger.py (removes the challenger tag), and the workflow stops
+#      v   (only if it passed)
+#   JOB 3  promotion-test        pytest tests/test_promotion.py      "are enough metrics at least as good?"
+#      |   on failure: reject_challenger.py, and the workflow stops
+#      v   (only if it passed)
+#   JOB 4  promote               promote_challenger.py               old champion -> archived, challenger -> champion
+#
+#   Each job starts on a clean machine. Jobs share nothing except what is in MLflow/DagsHub, which is why each job installs the project again.
+#
+# WHAT YOU MUST SET UP IN GITHUB (Settings -> Secrets and variables -> Actions)
+#   Secrets:    OPENAI_API_KEY, DAGSHUB_USER_TOKEN, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY
+#   Variable:   LANGFUSE_BASE_URL   (a plain variable, not a secret: it is only an address. It works if your Langfuse SDK version reads
+#               LANGFUSE_BASE_URL; older versions read LANGFUSE_HOST.)
+#   And in your project: a champion run already tagged stage=champion in MLflow, a filled thresholds.json (run compute_noise_thresholds.py),
+#   and a Langfuse prompt version with the label from params.yaml (rag_app.prompt_label).
+#
+# THINGS TO CHECK BEFORE YOU TRUST THIS PIPELINE
+#   1. The header comment below says the promotion gate needs ">= 5/7 metrics >= champion", but tests/test_promotion.py has MIN_METRICS_TO_PASS = 4.
+#      Make them agree (change the number in the code, or the comment).
+#   2. DagsHub repo: execute_experiment_pipeline.py and test_promotion.py use himanshu1703/llmops-rag-app, while test_regression.py uses
+#      yasin0205/LLMOps_Chatbot. In CI, the experiment writes the challenger to one repo and the regression gate looks for it in another, so the gate
+#      fails. Also, DAGSHUB_USER_TOKEN belongs to ONE account and can only write to repos that account can write to. Use one repo everywhere.
+#   3. The step "Show new challenger run" runs  tail -n 6 historical_runs.json  from the repository root. utils/mlflow_utils.py writes that file two
+#      folders up from itself, which is src/ (not the root). If so, tail fails with "No such file", the step fails, the experiment job fails, and no
+#      gate ever runs. Fix one side: use three .parent in mlflow_utils.py, or tail src/historical_runs.json here.
+#   4. The "promote" job pipes the script into tee. A pipe hides the failure of the first command unless the shell uses pipefail, and GitHub's default
+#      shell for "run:" does not. So a failing promote_challenger.py can still show a green step. Add "shell: bash" to that step (see the note there).
+#   5. The reject steps run after ANY failed gate step, including a broken connection to DagsHub or an unfilled thresholds.json. Then a good challenger is
+#      thrown away because of an infrastructure problem. See the note at the regression gate for how to reject only on a real test failure.
+#   6. Cost: every run embeds the whole corpus and runs the full evaluation (the 7 metrics, with an LLM judge, on every golden). Each params.yaml push costs real money.
+#   7. Only changes to params.yaml trigger a run. A code change (for example in the app or the guards), or a new Langfuse prompt version, does not.
+# =====================================================================
+
 # Full pipeline:
 #   experiment      -> rebuild vector store, run experiment pipeline
 #                      (creates a new MLflow run on DagsHub tagged stage=challenger)
@@ -8,6 +58,11 @@ name: CI Pipeline
 #   promote         -> challenger -> champion, old champion -> archived
 #   both gates auto-reject (clear the stage=challenger tag) on failure.
 
+# WHEN THE WORKFLOW RUNS
+#   push + branches: [main] + paths: [params.yaml] -> only when a push to main changes the file params.yaml
+#   workflow_dispatch                                -> lets you start it by hand from the Actions tab
+# Other triggers you could add: pull_request: (run on pull requests), schedule: - cron: "0 3 * * 1" (every Monday at 03:00 UTC).
+# paths can list more files, for example "src/**" to also run on code changes.
 on:
   push:
     branches: [main]
@@ -17,19 +72,30 @@ on:
 
 # The later stages mutate shared MLflow `stage` tags on DagsHub, so never let
 # two pipeline runs overlap.
+# concurrency.group -> runs with the same group name wait for each other (one at a time).
+# cancel-in-progress: false -> a new run WAITS for the running one instead of cancelling it. (GitHub keeps only the newest waiting run.)
 concurrency:
   group: ci-pipeline
   cancel-in-progress: false
 
+# What the automatic token of the workflow (GITHUB_TOKEN) may do. Read-only access to the code is enough here,
+# because the workflow never pushes anything to the repository.
 permissions:
   contents: read
 
 jobs:
+  # ===================================================================
+  # JOB 1: build the knowledge base for the new settings and run the experiment
+  # ===================================================================
   experiment:
     name: Rebuild vector store & run experiment
+    # the machine the job runs on: a fresh Ubuntu virtual machine
     runs-on: ubuntu-latest
     # Eval loop + 7-metric LLM-as-judge over the golden set is long-running.
+    # timeout-minutes -> the job is stopped after this time (the default would be 6 hours, which could cost a lot if something hangs)
     timeout-minutes: 60
+    # env -> environment variables for every step of this job. ${{ secrets.NAME }} reads a secret from the GitHub settings;
+    # ${{ vars.NAME }} reads a plain variable. Secrets are hidden in the logs.
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       # dagshub.init() reads this and wires up MLflow auth against DagsHub.
@@ -40,28 +106,47 @@ jobs:
       # No interactive prompt / phone-home from DeepEval in CI.
       DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
     steps:
+      # About the three "uses:" actions below (they exist and are valid versions: checkout v7.0.0, setup-python v7.0.0, setup-uv v10.0.1):
+      #   - "@v7" is a moving tag: it follows the newest v7.x release (v7.0.1 exists), so it can change under you although the comment says v7.0.0.
+      #   - setup-uv is pinned to an exact commit (the long hash), which cannot change. That is the safest way. You can pin the other two the same way:
+      #         actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      #         actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      #   - a newer setup-uv (v10.1.0) exists. Update it when you want (tools such as Dependabot can do this for you).
+      # Step 1: download your repository's code onto the machine.
       - name: Check out repository
         uses: actions/checkout@v7 # v7.0.0
 
+      # Step 2: install Python. python-version-file reads the version from the file .python-version in your repository.
       - name: "Set up Python"
         uses: actions/setup-python@v7 # v7.0.0
         with:
           python-version-file: ".python-version"
 
+      # Step 3: install uv. enable-cache: true keeps uv's downloads between runs, so later runs are faster.
       - name: Set up uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: true
 
+      # Step 4: install the packages from uv.lock.
+      # --frozen -> install exactly what uv.lock says, without checking that the lock is up to date with pyproject.toml.
+      # --locked -> the same, but FAILS if uv.lock is out of date. That is the stricter choice.
       - name: Install dependencies
         run: uv sync --frozen
 
+      # Step 5: wipe and rebuild saved-embeddings for the current params.yaml (see ci_rebuild_vector_store.py).
+      # (Here the command has no word "python", unlike the other steps. A current uv handles both.)
       - name: Rebuild vector store against current params.yaml
         run: uv run src/experiment/ci_rebuild_vector_store.py
 
+      # Step 6: the experiment: generates the test cases, runs the metrics, logs everything to MLflow, tags the run challenger.
       - name: Run experiment pipeline
         run: uv run python src/experiment/execute_experiment_pipeline.py
 
+      # Step 7: print the newest run into the job summary page.
+      # if: success() -> runs only when all the steps before it passed.
+      # $GITHUB_STEP_SUMMARY is a file: whatever you write into it (Markdown) shows on the summary page of the run.
+      # tail -n 6 -> the last 6 lines of the file. See the check number 3 at the top: the file must be at the repository root.
       - name: Show new challenger run
         if: success()
         run: |
@@ -70,10 +155,14 @@ jobs:
           tail -n 6 historical_runs.json >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+  # ===================================================================
+  # JOB 2: the regression gate (is anything clearly worse than the champion?)
+  # ===================================================================
   regression-test:
     name: Regression gate
     # Only runs if every step of `experiment` passed -- this is the
     # "only after all earlier steps complete" gate for step 5.
+    # needs -> this job waits for the listed job, and is SKIPPED if that job did not succeed.
     needs: experiment
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -98,14 +187,36 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # id: regression -> a name for this step, so a later step can ask how it ended (steps.regression.outcome).
+      # pytest ends with exit code 0 when all tests pass and a non-zero code otherwise, and a non-zero code makes the step (and the job) fail.
       - name: Run regression gate
         id: regression
         run: uv run pytest tests/test_regression.py -v
 
+      # if: always() && steps.regression.outcome == 'failure'
+      #   - normally, after a failed step, the following steps are skipped. always() makes this step run anyway.
+      #   - steps.regression.outcome == 'failure' -> but only when the gate step failed (not when it passed).
+      #   The job still ends as FAILED, so the next job (promotion-test) is skipped. The workflow stops here.
+      # NOTE: "failure" also covers a pytest that could not even start (for example no connection to DagsHub, or a thresholds.json
+      # that is still empty), which is an infrastructure problem and not a real regression. To reject only when the tests really failed,
+      # use the pytest exit code (1 = tests failed, 2 and higher = something else went wrong):
+      #     - name: Run regression gate
+      #       id: regression
+      #       run: |
+      #         set +e
+      #         uv run pytest tests/test_regression.py -v
+      #         code=$?
+      #         echo "pytest_exit=$code" >> "$GITHUB_OUTPUT"
+      #         exit $code
+      #     - name: Reject challenger on regression failure
+      #       if: always() && steps.regression.outputs.pytest_exit == '1'
       - name: Reject challenger on regression failure
         if: always() && steps.regression.outcome == 'failure'
         run: uv run python src/experiment/reject_challenger.py
 
+  # ===================================================================
+  # JOB 3: the promotion gate (are enough metrics at least as good?)
+  # ===================================================================
   promotion-test:
     name: Promotion gate
     # Linear chain: this running means the regression gate passed, which in
@@ -133,6 +244,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # The same pattern as the regression gate. The test needs at least MIN_METRICS_TO_PASS metrics to be as good as the champion
+      # (4 in the code, 5 in the comments of this file: see the check number 1 at the top).
       - name: Run promotion gate
         id: promotion
         run: uv run pytest tests/test_promotion.py -v
@@ -141,6 +254,9 @@ jobs:
         if: always() && steps.promotion.outcome == 'failure'
         run: uv run python src/experiment/reject_challenger.py
 
+  # ===================================================================
+  # JOB 4: the promotion itself
+  # ===================================================================
   promote:
     name: Promote challenger to champion
     # Reached only when both gates are green (linear chain). No auto-reject
@@ -168,6 +284,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # promote_challenger.py swaps the stage tags in MLflow (see mlflow_utils.promote_challenger).
+      # `| tee -a "$GITHUB_STEP_SUMMARY"` shows the script's output in the log AND appends it to the summary page.
+      # NOTE: the exit code of a pipe is the exit code of its LAST command (tee, which succeeds), so a failing promote_challenger.py can look like a
+      # success. Fix: add the line  shell: bash  under "run:" (GitHub then runs bash with -e and pipefail), or write  set -o pipefail  as the first line.
       - name: Promote challenger
         run: |
           echo '### Promotion result' >> "$GITHUB_STEP_SUMMARY"
