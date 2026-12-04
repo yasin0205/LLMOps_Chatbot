@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  AWS_REGION: ap-south-1
+  AWS_REGION: eu-north-1
   ECR_API_REPOSITORY: campusx-rag-api
   ECR_FRONTEND_REPOSITORY: campusx-rag-frontend
   # CodeDeploy rollout (see deploy/codedeploy/ and codedeploy_steps.md). These

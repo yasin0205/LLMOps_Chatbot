@@ -1,0 +1,130 @@
+# =====================================================================
+# WHAT THIS FILE IS
+# docker/Dockerfile.api: the recipe that builds the container image of your BACKEND (the FastAPI app with the guarded RAG graph).
+# An image is a sealed package with Python, your packages, your code, AND the finished vector store. You can start it anywhere that has Docker.
+#
+# FLOW OF THE BUILD (two stages, "multi-stage")
+#
+#   STAGE 1: builder   (a workshop; it is thrown away at the end)
+#      python:3.12-slim + uv
+#         |  copy pyproject.toml + uv.lock
+#         |  uv sync --frozen --no-install-project      install the packages (a separate step, so Docker can reuse it when only your code changes)
+#         |  copy the serving code, params.yaml and data/raw
+#         |  python docker/ingest_transcripts.py        clean data/raw, split into chunks, EMBED them with OpenAI, save to /app/saved-embeddings
+#         v           (the OpenAI key is a BuildKit secret: it exists only during this one step and is never stored in the image)
+#   STAGE 2: runtime   (the image you ship)
+#      python:3.12-slim (a clean one)
+#         |  COPY --from=builder /app /app              take the finished result: packages, code, params.yaml, data, saved-embeddings
+#         |  set PATH and PYTHONPATH
+#         v  start:  uvicorn api.main:app on port 8000
+#
+# WHY IT IS BUILT THIS WAY
+#   - The vector store is built INSIDE the image, from the params.yaml of that same commit. So the embeddings always match the settings
+#     (embedding model, dimensions, chunk size) that the app uses at runtime. This ends the "stale saved-embeddings" problem for deployments.
+#   - The image holds only serving code (api, app, config, utils). No experiment, evaluation or test code, no uv, no secrets.
+#   - Secrets needed at RUN time (OPENAI_API_KEY, LANGFUSE_*, ADMIN_API_KEY) are NOT in the image. docker-compose.yml passes them from .env.
+#
+# HOW TO BUILD AND RUN IT BY HAND (from the project root; BuildKit is on by default in current Docker)
+#     docker build -f docker/Dockerfile.api --secret id=openai_api_key,env=OPENAI_API_KEY -t campusx-rag-api .
+#     docker run --env-file .env -p 8000:8000 campusx-rag-api
+#   (Set OPENAI_API_KEY in your shell first. In PowerShell:  $env:OPENAI_API_KEY="sk-..." ) docker-compose.yml does the same for both services.
+#
+# THINGS TO KNOW
+#   1. Every build calls OpenAI to embed the whole corpus (the ingest step). With no layer cache (a fresh CI machine) that happens on EVERY build.
+#      Also, because "COPY src/api" comes BEFORE the ingest step, a change in your API code invalidates the cache of the ingest step and
+#      re-embeds everything. Move  COPY src/api ./src/api  to after the ingest step (the API code is not needed to build the store).
+#      In GitHub Actions, add  cache-from: type=gha  and  cache-to: type=gha,mode=max  to the build step (see cd.yaml).
+#   2. The container runs as root. For a safer image add a normal user near the end:
+#         RUN useradd --create-home appuser && chown -R appuser /app
+#         USER appuser
+#   3. There is no HEALTHCHECK. The slim image has no curl, so use Python (the cheap /health endpoint, not /health/dependencies):
+#         HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+#   4. The Chroma store is inside the image. A sync through POST /internal/vector-store/transcripts/sync writes into the RUNNING container only. That
+#      change is lost when the container is replaced. To change the knowledge base for good, change data/raw and build a new image.
+#   5. data/raw (your raw transcripts) is copied into the image, so the folder must be in git and in the build context.
+#      A .dockerignore file (excluding .git, .venv, .env, saved-embeddings, data/processed, __pycache__) keeps the build context small and safe.
+#   6. "uv sync" installs the DEFAULT dependency groups. If your dev tools (pytest, deepeval, ...) are in a default group, add  --no-dev  to keep them out of the image.
+#   7. The uv image tag 0.12 is a moving tag (the newest 0.12.x). For exact repeatability, pin it by digest:  ghcr.io/astral-sh/uv:0.12@sha256:<digest>
+#   8. Keep python:3.12-slim in line with the version in .python-version (CI uses that file).
+# =====================================================================
+
+# ---------- builder ----------
+# FROM image AS name -> starts a stage from a base image. python:3.12-slim = Python 3.12 on a small Debian.
+FROM python:3.12-slim AS builder
+
+# uv (pinned to a rolling minor tag)
+# COPY --from=<image> source destination -> copies a file out of ANOTHER image. This takes only the uv program (/uv) from the official uv image.
+COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /bin/uv
+
+# WORKDIR -> the folder inside the image where the next commands run (it is created if missing)
+WORKDIR /app
+# ENV name=value -> environment variables that stay set in this stage (and in containers started from it). The backslash \ continues the line.
+#   UV_PROJECT_ENVIRONMENT=/app/.venv -> where uv puts the virtual environment (a fixed place we can copy later)
+#   UV_LINK_MODE=copy                 -> copy files into the venv instead of linking them (links do not work from the cache mount)
+#   UV_PYTHON_DOWNLOADS=never         -> use the Python of this image and never download another one
+#   PYTHONPATH=/app/src:/app          -> folders where Python looks for your packages: "api", "app", "config" are under /app/src, "utils" is under /app
+#   PATH=/app/.venv/bin:$PATH         -> so that "python" and "uvicorn" are the ones from the venv
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    PYTHONPATH=/app/src:/app \
+    PATH=/app/.venv/bin:$PATH
+
+# Dependencies only. --no-install-project skips the hatchling wheel build, so we are
+# free to copy just the serving packages below instead of all of src/.
+# The `guardrails` group is installed (it's the default group): it is now pure-LLM
+# validators -- no torch, no local models -- and `/chat` serves the guardrailed
+# graph. The cache mount keeps the wheel download cache out of every image layer.
+# Why two steps (first the lock files, then the code)? Docker saves each step as a layer and reuses it when its inputs did not change.
+# The packages only change when pyproject.toml or uv.lock change, so most builds skip this slow step.
+# RUN --mount=type=cache,target=... -> a folder that survives between builds but is NOT part of the image (here uv's download cache).
+# uv sync --frozen -> install exactly what uv.lock says (it does not update the lock).
+# --no-install-project -> install the dependencies but not your own project as a package.
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project
+
+# Serving code only (no experiment / eval / test code).
+# COPY source destination -> copies files from your project (the build context) into the image.
+# utils is at the PROJECT ROOT (not under src/), which is why PYTHONPATH also contains /app.
+COPY src/api ./src/api
+COPY src/app ./src/app
+COPY src/config ./src/config
+COPY utils ./utils
+COPY params.yaml ./
+COPY data/raw ./data/raw
+COPY docker/ingest_transcripts.py ./docker/
+
+# No guardrail model download step: every validator is LLM-based (OpenAI API).
+
+# Build the Chroma vector store -> /app/saved-embeddings. OPENAI_API_KEY is mounted
+# only for this RUN (BuildKit secret) and is never written to a layer.
+# RUN --mount=type=secret,id=openai_api_key -> makes the secret available as the file /run/secrets/openai_api_key for this one step only.
+#   The id must match the one given at build time (--secret id=openai_api_key ... or "secrets: openai_api_key=..." in cd.yaml).
+# OPENAI_API_KEY="$(cat ...)" python ... -> sets the variable for this single command, so the script can call OpenAI.
+RUN --mount=type=secret,id=openai_api_key \
+    OPENAI_API_KEY="$(cat /run/secrets/openai_api_key)" \
+    python docker/ingest_transcripts.py
+
+# ---------- runtime ----------
+# A second, clean stage. Only what is copied into it from the builder will be in the final image.
+FROM python:3.12-slim AS runtime
+
+WORKDIR /app
+
+# venv, serving code, params.yaml, data/raw, saved-embeddings.
+# (it also brings data/processed, pyproject.toml, uv.lock and docker/ingest_transcripts.py, which are harmless)
+COPY --from=builder /app /app
+
+# ENV is set again, because a new stage does not inherit the ENV of the earlier one.
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONPATH=/app/src:/app
+
+# EXPOSE -> documents that the app listens on port 8000. It does not publish the port; docker run -p or compose "ports:" does that.
+EXPOSE 8000
+# CMD -> the command that runs when a container starts. This list form runs uvicorn directly (no shell), so it receives stop signals properly.
+#   api.main:app     -> the "app" object in api/main.py
+#   --host 0.0.0.0   -> listen on all network interfaces. Without it the app would only be reachable from inside the container.
+#   --port 8000      -> the port
+# Extra uvicorn options: "--workers", "2" (more processes; each one opens its own copy of the store and the prompt), "--log-level", "info".
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
