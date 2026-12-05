@@ -36,7 +36,7 @@ Architecture:
 
 **S3 → Create bucket**
 
-- Name: **`campusx-rag-codedeploy/ (used: campusx-rag-app-codedeploy )`**
+- Name: **`campusx-rag-app-codedeploy`**
 - Region: `eu-north-1`
 - Block *all* public access: **on**
 - Default encryption: SSE-S3 (default)
@@ -70,8 +70,8 @@ Add an inline policy **`campusx-rag-instance-inline`**:
       "Effect": "Allow",
       "Action": ["s3:GetObject", "s3:ListBucket"],
       "Resource": [
-        "arn:aws:s3:::campusx-rag-codedeploy",
-        "arn:aws:s3:::campusx-rag-codedeploy/*"
+        "arn:aws:s3:::campusx-rag-app-codedeploy",
+        "arn:aws:s3:::campusx-rag-app-codedeploy/*"
       ]
     }
   ]
@@ -102,7 +102,7 @@ The user already has ECR push rights. Add an inline policy
       "Sid": "PutRevision",
       "Effect": "Allow",
       "Action": "s3:PutObject",
-      "Resource": "arn:aws:s3:::campusx-rag-codedeploy/*"
+      "Resource": "arn:aws:s3:::campusx-rag-app-codedeploy/*"
     },
     {
       "Sid": "CreateDeployments",

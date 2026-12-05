@@ -87,14 +87,14 @@ permissions:
 
 # env at the top level: variables that every job can use as ${{ env.NAME }} (or $NAME inside a shell step).
 env:
-  # AWS region (eu-north-1 = Stockholm)
+  # the AWS region (eu-north-1 = Stockholm)
   AWS_REGION: eu-north-1
   # the names of the two ECR repositories (the image registries)
   ECR_API_REPOSITORY: campusx-rag-api
   ECR_FRONTEND_REPOSITORY: campusx-rag-frontend
   # CodeDeploy rollout (see deploy/codedeploy/ and codedeploy_steps.md). These
   # names are contractual -- the console resources must match them exactly.
-  DEPLOY_BUCKET: 
+  DEPLOY_BUCKET: campusx-rag-app-codedeploy
   CODEDEPLOY_APP: campusx-rag
   CODEDEPLOY_GROUP: campusx-rag-dg
 
@@ -127,7 +127,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       # Logs Docker in to your ECR registry. id: login-ecr -> later steps read its output: steps.login-ecr.outputs.registry
-      # (the registry address, like 742912970220.dkr.ecr.eu-north-1.amazonaws.com).
+      # (the registry address, like 123456789012.dkr.ecr.ap-south-1.amazonaws.com).
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
