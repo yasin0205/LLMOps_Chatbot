@@ -87,8 +87,8 @@ permissions:
 
 # env at the top level: variables that every job can use as ${{ env.NAME }} (or $NAME inside a shell step).
 env:
-  # the AWS region (ap-south-1 = Mumbai)
-  AWS_REGION: ap-south-1
+  # AWS region (eu-north-1 = Stockholm)
+  AWS_REGION: eu-north-1
   # the names of the two ECR repositories (the image registries)
   ECR_API_REPOSITORY: campusx-rag-api
   ECR_FRONTEND_REPOSITORY: campusx-rag-frontend
@@ -127,7 +127,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       # Logs Docker in to your ECR registry. id: login-ecr -> later steps read its output: steps.login-ecr.outputs.registry
-      # (the registry address, like 123456789012.dkr.ecr.ap-south-1.amazonaws.com).
+      # (the registry address, like 742912970220.dkr.ecr.eu-north-1.amazonaws.com).
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2

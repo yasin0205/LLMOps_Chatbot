@@ -4,7 +4,7 @@ Manual, one-time setup for the **ASG + ALB + CodeDeploy** rollout. After this is
 place, every CD Pipeline run (and every scale-out instance) deploys the app
 automatically from the revision in [`deploy/codedeploy/`](deploy/codedeploy/).
 
-- **Region:** `ap-south-1`  **Account:** `891377050051`
+- **Region:** `eu-north-1`  **Account:** `742912970220`
 - Already exists (from the manual deploy): Secrets Manager secret **`api-keys`**,
   ECR repos **`campusx-rag-api`** / **`campusx-rag-frontend`**, and the GitHub
   Actions IAM user behind the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
@@ -37,7 +37,7 @@ Architecture:
 **S3 → Create bucket**
 
 - Name: **`campusx-rag-codedeploy/ (used: campusx-rag-app-codedeploy )`**
-- Region: `ap-south-1`
+- Region: `eu-north-1`
 - Block *all* public access: **on**
 - Default encryption: SSE-S3 (default)
 
@@ -63,7 +63,7 @@ Add an inline policy **`campusx-rag-instance-inline`**:
       "Sid": "ReadApiKeysSecret",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",
-      "Resource": "arn:aws:secretsmanager:ap-south-1:891377050051:secret:api-keys-*"
+      "Resource": "arn:aws:secretsmanager:eu-north-1:742912970220:secret:api-keys-*"
     },
     {
       "Sid": "ReadCodeDeployBundles",
@@ -201,7 +201,7 @@ Note the ALB's **DNS name** for later.
   - **IAM instance profile**: **`campusx-rag-instance-role`**
   - **Storage**: 1 volume, **gp3**, **30 GiB**
   - **User data** (installs the CodeDeploy agent — latest v2, verified against
-    the AWS docs for `ap-south-1`):
+    the AWS docs for `eu-north-1`):
 
 ```bash
 #!/bin/bash
@@ -209,7 +209,7 @@ set -euxo pipefail
 apt update
 apt install -y wget
 cd /home/ubuntu
-wget https://aws-codedeploy-ap-south-1.s3.ap-south-1.amazonaws.com/latestv2/install
+wget https://aws-codedeploy-eu-north-1.s3.eu-north-1.amazonaws.com/latestv2/install
 chmod +x ./install
 ./install auto
 systemctl enable --now codedeploy-agent

@@ -27,7 +27,7 @@ what the server talks to:
 
    EC2 server --(IAM role)--> Secrets Manager  "api-keys"          -> .env  (OpenAI key, Langfuse keys, admin key)
               --(IAM role)--> S3  llmops-rag-compose                -> docker-compose.yml
-              --(IAM role)--> ECR 891377050051.dkr.ecr.ap-south-1   -> the two images (campusx-rag-api, campusx-rag-frontend), built by cd.yaml
+              --(IAM role)--> ECR 742912970220.dkr.ecr.eu-north-1   -> the two images (campusx-rag-api, campusx-rag-frontend), built by cd.yaml
 ```
 
 ### What must already exist (before step 1)
@@ -176,7 +176,7 @@ Manager, so the keys are never typed on the server or stored in git.
 sudo apt-get install jq
 aws secretsmanager get-secret-value \
   --secret-id api-keys \
-  --region ap-south-1 \
+  --region eu-north-1 \
   --query SecretString --output text \
   | jq -r 'to_entries[] | "\(.key)=\(.value)"' > /opt/campusx-rag/.env
 chmod 600 /opt/campusx-rag/.env
@@ -214,7 +214,7 @@ Expect: `OPENAI_API_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_PUBLIC_KEY`,
 **What it does:** gets the file that says which containers to run, from your S3 bucket.
 
 ```bash
-aws s3 cp s3://llmops-rag-compose/docker-compose.yml /opt/campusx-rag/docker-compose.yml --region ap-south-1
+aws s3 cp s3://llmops-rag-compose/docker-compose.yml /opt/campusx-rag/docker-compose.yml --region eu-north-1
 ```
 
 **Notes**
@@ -231,12 +231,12 @@ aws s3 cp s3://llmops-rag-compose/docker-compose.yml /opt/campusx-rag/docker-com
 **What it does:** lets Docker download your private images from ECR, downloads them, and starts the containers.
 
 ```bash
-aws ecr get-login-password --region ap-south-1 \
-  | sudo docker login --username AWS --password-stdin 891377050051.dkr.ecr.ap-south-1.amazonaws.com
+aws ecr get-login-password --region eu-north-1 \
+  | sudo docker login --username AWS --password-stdin 742912970220.dkr.ecr.eu-north-1.amazonaws.com
 ```
 
 **What it does:** asks AWS for a temporary password for ECR (valid for 12 hours) and gives it to `docker login` through a pipe (`--password-stdin` keeps the
-password out of the command line and the shell history). The username is always `AWS`. `891377050051.dkr.ecr.ap-south-1.amazonaws.com` is your registry: your
+password out of the command line and the shell history). The username is always `AWS`. `742912970220.dkr.ecr.eu-north-1.amazonaws.com` is your registry: your
 AWS account number plus the region. After 12 hours, log in again before pulling.
 
 ```bash
@@ -286,12 +286,12 @@ From your laptop: `http://<public-ip>:8501` (frontend), `http://<public-ip>:8000
 
 ```bash
 cd /opt/campusx-rag
-aws secretsmanager get-secret-value --secret-id api-keys --region ap-south-1 \
+aws secretsmanager get-secret-value --secret-id api-keys --region eu-north-1 \
   --query SecretString --output text \
   | jq -r 'to_entries[] | "\(.key)=\(.value)"' > .env && chmod 600 .env
-aws s3 cp s3://llmops-rag-compose/docker-compose.yml ./docker-compose.yml --region ap-south-1
-aws ecr get-login-password --region ap-south-1 \
-  | sudo docker login --username AWS --password-stdin 891377050051.dkr.ecr.ap-south-1.amazonaws.com
+aws s3 cp s3://llmops-rag-compose/docker-compose.yml ./docker-compose.yml --region eu-north-1
+aws ecr get-login-password --region eu-north-1 \
+  | sudo docker login --username AWS --password-stdin 742912970220.dkr.ecr.eu-north-1.amazonaws.com
 sudo docker compose pull && sudo docker compose up -d
 sudo docker image prune -f
 ```
@@ -319,4 +319,4 @@ without asking (`-f`), so the disk does not fill up.
 3. **The page has no login.** Anyone who reaches port 8501 can use it, and everyone shares the same `sessions.json` (see the notes in `app.py`).
 4. **Two ways to deploy.** This manual way (bucket `llmops-rag-compose`) and CodeDeploy (bucket ``) can disagree. Pick one as the main way.
    The CodeDeploy way also needs the CodeDeploy agent installed on the server, which this document does not cover (see `codedeploy_steps.md`).
-5. **Region and account are typed in the commands** (`ap-south-1`, the registry address). They match `AWS_REGION` in `cd.yaml`. If you ever change region or account, change them in every command.
+5. **Region and account are typed in the commands** (`eu-north-1`, the registry address). They match `AWS_REGION` in `cd.yaml`. If you ever change region or account, change them in every command.
