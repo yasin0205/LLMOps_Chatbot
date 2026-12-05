@@ -1,5 +1,71 @@
 name: CD Pipeline
 
+# =====================================================================
+# WHAT THIS FILE IS
+# A GitHub Actions workflow (put it in .github/workflows/cd.yaml): CD = "continuous delivery". It takes a commit that CI has promoted to champion,
+# builds the two Docker images, pushes them to Amazon ECR, and tells AWS CodeDeploy to roll them out on your EC2 server.
+# ci.yaml decides WHETHER the new setup is good. This file DELIVERS it to the users.
+#
+# THE WHOLE CHAIN, FROM A SETTINGS CHANGE TO THE USERS
+#
+#   you change params.yaml and push to main
+#      |
+#      v
+#   CI Pipeline (ci.yaml)   experiment -> regression gate -> promotion gate -> promote            (all jobs must succeed)
+#      |
+#      v   when CI finishes, GitHub starts this workflow ("workflow_run"); it continues only if CI's conclusion is "success"
+#   JOB 1  build-and-push
+#      |   check out the exact commit that CI tested
+#      |   log in to AWS and to ECR, create the two ECR repositories if they are missing
+#      |   build the API image   (docker/Dockerfile.api: it embeds the transcripts while building, using the OpenAI key as a build secret)
+#      |   build the frontend image (docker/Dockerfile.frontend)
+#      |   push both, each with two tags: the commit hash, and "latest"
+#      v
+#   JOB 2  deploy
+#      |   check out the same commit, log in to AWS
+#      |   assemble a small "revision bundle": appspec.yml, docker-compose.yml and the scripts from deploy/codedeploy/
+#      |   zip it and upload it to S3
+#      |   aws deploy create-deployment  -> CodeDeploy takes the bundle to the EC2 server, which pulls the new images and restarts the containers
+#      v
+#   the new version runs on EC2: the API on port 8000 and the page on port 8501
+#
+# WHAT YOU MUST SET UP (GitHub and AWS)
+#   GitHub secrets:  AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY (the API image build needs it to embed the transcripts)
+#   AWS: the S3 bucket, the CodeDeploy application and deployment group, the EC2 instance with the CodeDeploy agent, and the IAM permissions.
+#        The names in the env block below are "contractual": the AWS resources must have exactly these names (see codedeploy_steps.md).
+#   Files I have not seen: deploy/codedeploy/appspec.yml, deploy/codedeploy/docker-compose.yml and the scripts in deploy/codedeploy/scripts/.
+#
+# THINGS TO CHECK BEFORE YOU TRUST THIS PIPELINE
+#   1. Any branch can trigger a deploy. "workflow_run" fires when CI finishes on ANY branch. CI can be started by hand (workflow_dispatch) on a feature
+#      branch, and if that run succeeds, this workflow deploys that branch's commit. Restrict it to main:
+#          workflow_run:
+#            workflows: ["CI Pipeline"]
+#            types: [completed]
+#            branches: [main]
+#   2. The manual start (workflow_dispatch) of THIS workflow skips every CI gate. It deploys the latest commit of the branch you start it on.
+#      Restrict who may run it (a protected "environment" with required reviewers is the usual way), or start it only from main.
+#   3. There is no "concurrency" setting. Two runs can deploy at the same time. ci.yaml has one. Add the same here:
+#          concurrency:
+#            group: cd-pipeline
+#            cancel-in-progress: false
+#   4. The deploy job is "fire and forget": it turns green when CodeDeploy ACCEPTS the deployment, not when it succeeds. A failed rollout shows only in the
+#      AWS console. To make the job show the real result, add this after the create-deployment command (it waits and fails if the deployment fails):
+#          aws deploy wait deployment-successful --deployment-id "$DEPLOYMENT_ID"
+#   5. Rollback and the "latest" tag. Both images are pushed as :<commit hash> and as :latest. If deploy/codedeploy/docker-compose.yml starts the images by
+#      :latest, a CodeDeploy rollback re-installs the OLD bundle, but the old bundle still says :latest, which now points to the NEW image. So the rollback does
+#      not change the images. Fix: write the commit hash into the bundle (for example in an .env file for the compose file) and use the :<hash> tag there.
+#   6. Every API image build embeds the whole corpus with OpenAI (see Dockerfile.api). There is no build cache in this workflow, so it happens on every run.
+#      Add  cache-from: type=gha  and  cache-to: type=gha,mode=max  to the "Build & push API image" step, and move "COPY src/api" below the ingest step in
+#      Dockerfile.api, so a change in the API code does not trigger the embedding again.
+#   7. AWS access uses long-lived keys stored as GitHub secrets. The safer, modern way is OIDC: give the workflow  permissions: id-token: write  and let
+#      configure-aws-credentials assume an IAM role (role-to-assume: ...), with no stored keys.
+#   8. "Ensure ECR repositories exist" lets the workflow create repositories, which needs wide IAM permissions. Creating the two repositories once by hand
+#      and removing that step is safer.
+#   9. "CodeDeployDefault.OneAtATime" updates one server at a time. With a single EC2 server, the app is briefly down during the rollout.
+#  10. The two checkout steps have comments "# v7.0.0" and "# v7.0.1", but both use the moving tag @v7. docker/build-push-action v7 and
+#      docker/setup-buildx-action v4 are real releases. To be exact, pin the actions by commit hash (see ci.yaml).
+# =====================================================================
+
 # Packages the champion config as containers once CI promotes it. Fires when
 # "CI Pipeline" (ci.yaml) finishes: its jobs are a linear needs: chain
 # (experiment -> regression-test -> promotion-test -> promote), so a
@@ -7,17 +73,23 @@ name: CD Pipeline
 # promote_challenger.py ran -- a rejected challenger fails an earlier job and
 # the whole run's conclusion becomes `failure`. workflow_dispatch is a manual
 # escape hatch to test this workflow without waiting on a full CI run.
+# on.workflow_run.workflows -> the NAME of the workflow to watch. It must match the "name:" of ci.yaml exactly ("CI Pipeline").
+# types: [completed] -> fires when that run has finished, whatever its result (the job's "if" below checks that it succeeded).
 on:
   workflow_run:
     workflows: ["CI Pipeline"]
     types: [completed]
   workflow_dispatch:
 
+# Read-only access to the code is enough: the workflow never pushes to the repository.
 permissions:
   contents: read
 
+# env at the top level: variables that every job can use as ${{ env.NAME }} (or $NAME inside a shell step).
 env:
-  AWS_REGION: eu-north-1
+  # the AWS region (ap-south-1 = Mumbai)
+  AWS_REGION: ap-south-1
+  # the names of the two ECR repositories (the image registries)
   ECR_API_REPOSITORY: campusx-rag-api
   ECR_FRONTEND_REPOSITORY: campusx-rag-frontend
   # CodeDeploy rollout (see deploy/codedeploy/ and codedeploy_steps.md). These
@@ -27,17 +99,26 @@ env:
   CODEDEPLOY_GROUP: campusx-rag-dg
 
 jobs:
+  # ===================================================================
+  # JOB 1: build the two images and push them to ECR
+  # ===================================================================
   build-and-push:
     name: Build & push images to ECR
     runs-on: ubuntu-latest
+    # Run when started by hand, or when the CI run that triggered this one succeeded.
+    # github.event.workflow_run.conclusion is "success", "failure", "cancelled", ... (it exists only for workflow_run starts).
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     timeout-minutes: 30
     steps:
+      # ref: the commit to download. github.event.workflow_run.head_sha is the commit that CI tested, so exactly that commit is delivered, even if
+      # newer commits arrived on main in the meantime. For a manual start there is no workflow_run, so it falls back to github.sha (the branch's latest commit).
+      # (a || b -> "a, or b if a is empty")
       - name: Check out the promoted commit
         uses: actions/checkout@v7 # v7.0.0
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      # Logs the machine in to AWS, with the keys from the GitHub secrets (see check 7 about OIDC instead).
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6 # v6.2.4
         with:
@@ -45,10 +126,13 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # Logs Docker in to your ECR registry. id: login-ecr -> later steps read its output: steps.login-ecr.outputs.registry
+      # (the registry address, like 123456789012.dkr.ecr.ap-south-1.amazonaws.com).
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      # For each repository: describe it, and only if that fails (it does not exist) create it. ">/dev/null 2>&1" hides the output of the check.
       - name: Ensure ECR repositories exist
         run: |
           for repo in "$ECR_API_REPOSITORY" "$ECR_FRONTEND_REPOSITORY"; do
@@ -56,13 +140,22 @@ jobs:
               || aws ecr create-repository --repository-name "$repo" --region "$AWS_REGION"
           done
 
+      # Buildx = Docker's modern builder (BuildKit). It is needed for build secrets (--mount=type=secret in Dockerfile.api).
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # Saves the commit hash as an output called "sha", so the next steps can use it in the image tags: ${{ steps.vars.outputs.sha }}
       - name: Resolve image tag
         id: vars
         run: echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
 
+      # docker/build-push-action:
+      #   context: .     -> the project root is the build context
+      #   file:          -> the Dockerfile
+      #   push: true     -> push the image to the registry after the build
+      #   secrets:       -> build secrets, one "id=value" per line. The id "openai_api_key" must match  --mount=type=secret,id=openai_api_key  in Dockerfile.api.
+      #   tags:          -> the image names to push. Two tags: the exact commit, and "latest".
+      # Extra arguments: cache-from / cache-to (reuse layers between runs, see check 6), platforms: linux/amd64 (the CPU type of the target server).
       - name: Build & push API image
         uses: docker/build-push-action@v7
         with:
@@ -75,6 +168,7 @@ jobs:
             ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_API_REPOSITORY }}:${{ steps.vars.outputs.sha }}
             ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_API_REPOSITORY }}:latest
 
+      # The frontend image needs no secrets.
       - name: Build & push frontend image
         uses: docker/build-push-action@v7
         with:
@@ -85,8 +179,12 @@ jobs:
             ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPOSITORY }}:${{ steps.vars.outputs.sha }}
             ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPOSITORY }}:latest
 
+  # ===================================================================
+  # JOB 2: roll the new images out on the EC2 server with CodeDeploy
+  # ===================================================================
   deploy:
     name: Roll out to EC2 via CodeDeploy
+    # needs -> waits for build-and-push, and is skipped if it did not succeed
     needs: build-and-push
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,6 +203,12 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # The revision bundle is what CodeDeploy sends to the server:
+      #   appspec.yml        -> tells CodeDeploy what to do and which script runs at each stage
+      #   docker-compose.yml -> the compose file the SERVER will use to start the two containers
+      #   scripts/*.sh       -> the shell scripts (for example: log in to ECR, pull the images, restart)
+      # set -euo pipefail -> stop at the first error (-e), on an unset variable (-u), and when a command inside a pipe fails (pipefail).
+      # chmod +x -> makes the scripts executable.
       - name: Assemble the CodeDeploy revision bundle
         run: |
           set -euo pipefail
@@ -114,6 +218,9 @@ jobs:
           cp deploy/codedeploy/scripts/*.sh bundle/scripts/
           chmod +x bundle/scripts/*.sh
 
+      # Zips the bundle and uploads it to S3 as  campusx-rag/<commit hash>.zip  (one file per commit, so old revisions stay available).
+      # The ( cd bundle && zip ... ) part zips the CONTENTS of the bundle folder, so appspec.yml sits at the top of the zip, as CodeDeploy requires.
+      # The key is saved as an output ("key"), so the next step can use it: ${{ steps.rev.outputs.key }}
       - name: Upload the revision to S3
         id: rev
         run: |
@@ -124,6 +231,13 @@ jobs:
           aws s3 cp revision.zip "s3://${DEPLOY_BUCKET}/${KEY}"
           echo "key=${KEY}" >> "$GITHUB_OUTPUT"
 
+      # aws deploy create-deployment:
+      #   --application-name, --deployment-group-name -> which CodeDeploy application and group (the names from the env block)
+      #   --deployment-config-name CodeDeployDefault.OneAtATime -> update one server at a time. Others: HalfAtATime, AllAtOnce.
+      #   --s3-location  -> where the revision bundle is (bucket, key, and bundleType=zip)
+      #   --file-exists-behavior OVERWRITE -> if a file of the bundle already exists on the server, replace it instead of failing
+      #   --description  -> a note shown in the console
+      #   --query deploymentId --output text -> print only the deployment id
       - name: Create the deployment
         run: |
           set -euo pipefail

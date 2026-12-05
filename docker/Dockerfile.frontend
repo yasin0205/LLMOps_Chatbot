@@ -1,17 +1,72 @@
+# =====================================================================
+# WHAT THIS FILE IS
+# docker/Dockerfile.frontend: the recipe for the container image of your FRONT END (the Streamlit chat page, src/frontend/app.py).
+# It is much simpler than the API image: the page only needs four Python packages and the files of src/frontend.
+# The RAG app, the vector store and the guards are NOT in this image. The page talks to the API over the network (api_client.py).
+#
+# FLOW OF THE BUILD (one stage)
+#
+#   python:3.12-slim
+#      |  pip install streamlit, requests, langchain-openai, python-dotenv     (exact versions)
+#      |  copy src/frontend
+#      |  PYTHONPATH=/app/src      so that "from frontend.api_client import ..." works
+#      v  start:  streamlit run src/frontend/app.py  on port 8501
+#
+# WHAT IT NEEDS AT RUN TIME (given by docker-compose.yml, not stored in the image)
+#   API_BASE_URL         where the API is. In compose it is http://api:8000 (the service name). The default 127.0.0.1 would point to the container itself.
+#   OPENAI_API_KEY       the page calls OpenAI itself to write the session titles
+#   SESSIONS_FILE_PATH   where sessions.json is saved (compose puts it on a volume, so chats survive a restart)
+#
+# HOW TO BUILD AND RUN IT BY HAND (from the project root)
+#     docker build -f docker/Dockerfile.frontend -t campusx-rag-frontend .
+#     docker run -p 8501:8501 -e API_BASE_URL=http://host.docker.internal:8000 -e OPENAI_API_KEY=sk-... campusx-rag-frontend
+#   (host.docker.internal = "the computer that runs Docker", for an API that is running outside Docker. Then open http://localhost:8501.)
+#
+# THINGS TO KNOW
+#   1. The four versions are pinned here by hand, separately from uv.lock. I checked that all four exist on PyPI (streamlit 1.62.0, requests 2.34.2,
+#      langchain-openai 1.3.2, python-dotenv 1.2.2). They can drift away from the versions in your uv.lock, which is fine for a small front end,
+#      but update them on purpose now and then.
+#   2. The container runs as root. For a safer image add a normal user at the end:
+#         RUN useradd --create-home appuser && mkdir -p /app/data && chown -R appuser /app
+#         USER appuser
+#      (If you do, the sessions volume at /app/data must be writable by that user.)
+#   3. There is no HEALTHCHECK. Streamlit has a built-in health address, and the slim image has no curl, so use Python:
+#         HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"
+#   4. The page keeps ALL chats in one sessions.json (see app.py), so every visitor of this container sees the same chats.
+#   5. src/frontend is the only code copied in. The page does not import anything else from your project.
+# =====================================================================
+
+# FROM image -> the base image. python:3.12-slim = Python 3.12 on a small Debian.
 FROM python:3.12-slim
 
+# WORKDIR -> the folder inside the image where the next commands run (it is created if missing)
 WORKDIR /app
 
+# RUN pip install -> installs the packages while the image is built.
+#   --no-cache-dir -> do not keep pip's download cache, so the image stays smaller
+#   package==version -> an exact version, so every build installs the same thing
+#   streamlit        -> the web page library
+#   requests         -> sends the HTTP calls to the API (api_client.py)
+#   langchain-openai -> the ChatOpenAI wrapper that writes the session titles (app.py)
+#   python-dotenv    -> load_dotenv (app.py)
 RUN pip install --no-cache-dir \
       streamlit==1.62.0 \
       requests==2.34.2 \
       langchain-openai==1.3.2 \
       python-dotenv==1.2.2
 
+# COPY source destination -> copies files from your project (the build context) into the image.
 COPY src/frontend ./src/frontend
+# ENV PYTHONPATH=/app/src -> Python looks for packages in /app/src, so "frontend" (src/frontend) can be imported.
 ENV PYTHONPATH=/app/src
 
+# EXPOSE -> documents that the page listens on port 8501. It does not publish the port; docker run -p or compose "ports:" does that.
 EXPOSE 8501
+# CMD -> the command that runs when a container starts (list form, so it runs directly without a shell).
+#   --server.port=8501                -> the port
+#   --server.address=0.0.0.0          -> listen on all network interfaces, so you can reach it from outside the container
+#   --server.headless=true            -> run as a server: do not try to open a browser and do not ask for an email
+#   --browser.gatherUsageStats=false  -> switch off Streamlit's usage statistics
 CMD ["streamlit", "run", "src/frontend/app.py", \
      "--server.port=8501", \
      "--server.address=0.0.0.0", \

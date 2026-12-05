@@ -1,13 +1,65 @@
+# =====================================================================
+# WHAT THIS FILE IS
+# docker-compose.yml (in the project root): starts your two containers together with one command, on your own computer:
+#   api       the FastAPI backend with the guarded RAG graph (image built from docker/Dockerfile.api)
+#   frontend  the Streamlit chat page (image built from docker/Dockerfile.frontend)
+# (The file that CodeDeploy uses on the EC2 server is a different file: deploy/codedeploy/docker-compose.yml.)
+#
+# FLOW
+#
+#   docker compose up --build
+#      |
+#      |-- builds the api image:  docker/Dockerfile.api
+#      |       the build needs your OpenAI key as a SECRET (it embeds the transcripts while building, see ingest_transcripts.py)
+#      |-- builds the frontend image: docker/Dockerfile.frontend
+#      v
+#   starts the api container       http://localhost:8000   (the docs page is http://localhost:8000/docs)
+#   starts the frontend container  http://localhost:8501   (the chat page you open in the browser)
+#      |
+#      v
+#   browser -> frontend (8501) -> http://api:8000 (inside the compose network) -> RAG graph
+#
+# HOW TO USE IT
+#   1. put your keys in .env (OPENAI_API_KEY, the LANGFUSE_* keys, ADMIN_API_KEY, ...)
+#   2. export the OpenAI key in your shell too, because the BUILD reads it from the shell, not from .env:
+#          Mac/Linux:   export OPENAI_API_KEY=sk-...
+#          PowerShell:  $env:OPENAI_API_KEY="sk-..."
+#   3. docker compose up --build        (stop with Ctrl+C;  docker compose down  removes the containers, the chat volume stays)
+#   Useful: docker compose logs -f api     docker compose build --no-cache api     docker compose down -v   (-v ALSO deletes the chat volume)
+#
+# THINGS TO KNOW
+#   1. The comment below says "see header", but the original file had no header. This block is that header.
+#   2. env_file: .env gives the whole .env to BOTH containers. The frontend only needs OPENAI_API_KEY. It also receives ADMIN_API_KEY, the Langfuse
+#      keys and everything else, which it does not need. For a user-facing page, pass only what it needs:
+#          environment:
+#            - OPENAI_API_KEY
+#            - API_BASE_URL=http://api:8000
+#            - SESSIONS_FILE_PATH=/app/data/sessions.json
+#      (a name without a value copies the value from your shell or .env file in the project folder)
+#   3. depends_on only decides the START ORDER. It does not wait until the api is ready. The page handles a missing backend ("Could not reach the
+#      backend"), so this is fine. To really wait, give the api a healthcheck and use  depends_on: api: condition: service_healthy.
+#   4. The api's vector store is inside its image. Nothing is saved outside the container for the api (it is stateless). A sync through the admin
+#      endpoint changes the running container only.
+#   5. Only the frontend has a volume: it keeps sessions.json, so chats survive "docker compose down" + "up".
+#   6. API_BASE_URL is set as a real environment variable here, so it wins over .env. That also avoids the import-order problem in api_client.py,
+#      where a value that exists only in .env is not seen.
+# =====================================================================
+
 services:
   api:
+    # build: how to build the image. context: . = the project root is the build context (the files Docker may copy).
+    # dockerfile = the recipe, relative to the context. secrets = the build secrets this build may use (defined at the bottom of this file).
     build:
       context: .
       dockerfile: docker/Dockerfile.api
       secrets:
         - openai_api_key
+    # the name and tag given to the built image
     image: campusx-rag-api:latest
+    # ports: "host:container" -> opens port 8000 of your computer and forwards it to port 8000 of the container
     ports:
       - "8000:8000"
+    # env_file: environment variables for the RUNNING container, read from the file .env (not stored in the image)
     env_file:
       - .env
 
@@ -20,6 +72,7 @@ services:
       - "8501:8501"
     env_file:
       - .env
+    # environment: values set here win over env_file when both define the same name
     environment:
       # Not in .env, and must override any localhost value: inside the compose
       # network the API is reachable as the service name `api`.
@@ -27,14 +80,18 @@ services:
       # Chat/session history lives here instead of the container's writable
       # layer, so it survives `docker compose down` + `up` recreation.
       - SESSIONS_FILE_PATH=/app/data/sessions.json
+    # volumes: "volume name:folder in the container" -> the named volume below is mounted at /app/data, so sessions.json is kept
     volumes:
       - frontend_sessions:/app/data
+    # depends_on: start the api container before this one (it does not wait for the api to be ready)
     depends_on:
       - api
 
 # Build-time secret sourced from the OPENAI_API_KEY shell variable. It is mounted
 # only into `docker compose build` for the api image and never written into an
 # image layer. Export it in the shell before building (see header).
+# environment: OPENAI_API_KEY -> the secret's value is taken from the shell variable with this name.
+# (The api build asks for it by the name openai_api_key, and Dockerfile.api reads it as /run/secrets/openai_api_key.)
 secrets:
   openai_api_key:
     environment: OPENAI_API_KEY
@@ -42,5 +99,6 @@ secrets:
 # Named volume for the frontend's chat/session history (sessions.json). The API
 # is stateless and saved-embeddings/ is baked into its image at build time, so
 # neither service needs a volume.
+# (an empty entry means: create a normal named volume with default settings; Docker keeps it until you run  docker compose down -v)
 volumes:
   frontend_sessions:
