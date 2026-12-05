@@ -48,9 +48,7 @@ name: CD Pipeline
 #          concurrency:
 #            group: cd-pipeline
 #            cancel-in-progress: false
-#   4. The deploy job is "fire and forget": it turns green when CodeDeploy ACCEPTS the deployment, not when it succeeds. A failed rollout shows only in the
-#      AWS console. To make the job show the real result, add this after the create-deployment command (it waits and fails if the deployment fails):
-#          aws deploy wait deployment-successful --deployment-id "$DEPLOYMENT_ID"
+#   4. The deploy job waits for CodeDeploy to report success. A failed rollout fails this job and is visible in its logs.
 #   5. Rollback and the "latest" tag. Both images are pushed as :<commit hash> and as :latest. If deploy/codedeploy/docker-compose.yml starts the images by
 #      :latest, a CodeDeploy rollback re-installs the OLD bundle, but the old bundle still says :latest, which now points to the NEW image. So the rollback does
 #      not change the images. Fix: write the commit hash into the bundle (for example in an .env file for the compose file) and use the :<hash> tag there.
@@ -187,7 +185,8 @@ jobs:
     # needs -> waits for build-and-push, and is skipped if it did not succeed
     needs: build-and-push
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Allow the CodeDeploy lifecycle hooks (including the health-check wait) to finish.
+    timeout-minutes: 45
     steps:
       # Action versions web-verified against upstream releases on 2026-09-09:
       # actions/checkout v7.0.1, aws-actions/configure-aws-credentials v6.2.4.
@@ -241,8 +240,6 @@ jobs:
       - name: Create the deployment
         run: |
           set -euo pipefail
-          # Fire and forget: this job goes green once CodeDeploy accepts the
-          # deployment. Track the rollout (and any rollback) in the console link.
           DEPLOYMENT_ID=$(aws deploy create-deployment \
             --application-name "$CODEDEPLOY_APP" \
             --deployment-group-name "$CODEDEPLOY_GROUP" \
@@ -253,3 +250,4 @@ jobs:
             --query deploymentId --output text)
           echo "Deployment $DEPLOYMENT_ID"
           echo "https://console.aws.amazon.com/codesuite/codedeploy/deployments/${DEPLOYMENT_ID}?region=${AWS_REGION}"
+          aws deploy wait deployment-successful --deployment-id "$DEPLOYMENT_ID"
